@@ -1,6 +1,6 @@
 # entraid-app-roles
 
-CLI tool that requests an OAuth2 access token from Microsoft Entra ID (Azure AD) using the `client_credentials` flow, decodes the JWT payload, and prints selected claims (`app_displayname`, `tid`, `roles`) in YAML format.
+CLI tool to retrive and display application roles from Microsoft Entra ID (Azure AD) using the `client_credentials` flow.
 
 ## Setup
 
