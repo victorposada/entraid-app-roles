@@ -4,23 +4,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
 )
 
 type TokenResponse struct {
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int    `json:"expires_in"`
-	ExtExpiresIn int    `json:"ext_expires_in"`
-	AccessToken  string `json:"access_token"`
+	AccessToken      string `json:"access_token"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
 }
 
 type JWTClaims struct {
@@ -31,78 +28,74 @@ type JWTClaims struct {
 
 func decodeJWTClaims(token string) (JWTClaims, error) {
 	var claims JWTClaims
-
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
-		return claims, fmt.Errorf("token JWT inválido")
+		return claims, fmt.Errorf("invalid JWT token")
 	}
 
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return claims, fmt.Errorf("error decodificando base64: %w", err)
+		return claims, err
 	}
 
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return claims, fmt.Errorf("error parseando claims: %w", err)
-	}
-
-	return claims, nil
+	err = json.Unmarshal(payload, &claims)
+	return claims, err
 }
 
-func main() {
-	if err := godotenv.Load(); err != nil {
-		log.Fatalf("error cargando archivo .env: %v", err)
+func requestAccessToken(clientID, clientSecret, scope, endpoint string) (TokenResponse, error) {
+	var tokenResp TokenResponse
+
+	form := url.Values{
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
+		"scope":         {scope},
+		"grant_type":    {"client_credentials"},
 	}
 
-	tenantID := os.Getenv("AZURE_TENANT_ID")
-	clientID := os.Getenv("AZURE_CLIENT_ID")
-	clientSecret := os.Getenv("AZURE_CLIENT_SECRET")
-	scope := os.Getenv("AZURE_SCOPE")
-
-	if tenantID == "" || clientID == "" || clientSecret == "" || scope == "" {
-		log.Fatal("faltan variables de entorno requeridas en el archivo .env")
-	}
-
-	endpoint := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenantID)
-
-	form := url.Values{}
-	form.Set("client_id", clientID)
-	form.Set("client_secret", clientSecret)
-	form.Set("scope", scope)
-	form.Set("grant_type", "client_credentials")
-
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	resp, err := http.PostForm(endpoint, form)
 	if err != nil {
-		log.Fatalf("error creando la petición: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		log.Fatalf("error enviando la petición: %v", err)
+		return tokenResp, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		log.Fatalf("error HTTP %d: %s", resp.StatusCode, string(bodyBytes))
-	}
-
-	var tokenResp TokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		log.Fatalf("error decodificando JSON: %v", err)
+		return tokenResp, err
 	}
 
+	if tokenResp.Error != "" {
+		return tokenResp, fmt.Errorf("token error (%s): %s", tokenResp.Error, strings.TrimSpace(tokenResp.ErrorDescription))
+	}
+
+	if resp.StatusCode != http.StatusOK || tokenResp.AccessToken == "" {
+		return tokenResp, fmt.Errorf("unexpected token response (HTTP %d): empty access_token", resp.StatusCode)
+	}
+	return tokenResp, nil
+}
+
+func main() {
+	_ = godotenv.Load()
+
+	tenantID := os.Getenv("AZURE_TENANT_ID")
+	endpoint := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenantID)
+
+	tokenResp, err := requestAccessToken(
+		os.Getenv("AZURE_CLIENT_ID"),
+		os.Getenv("AZURE_CLIENT_SECRET"),
+		os.Getenv("AZURE_SCOPE"),
+		endpoint,
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
 	claims, err := decodeJWTClaims(tokenResp.AccessToken)
 	if err != nil {
-		log.Fatalf("error decodificando claims del token: %v", err)
+		log.Fatal(err)
 	}
 
-	yamlBytes, err := yaml.Marshal(claims)
+	out, err := yaml.Marshal(claims)
 	if err != nil {
-		log.Fatalf("error generando YAML: %v", err)
+		log.Fatal(err)
 	}
 
-	fmt.Print(string(yamlBytes))
+	fmt.Print(string(out))
 }
